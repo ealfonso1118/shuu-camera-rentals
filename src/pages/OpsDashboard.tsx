@@ -4,6 +4,7 @@ import {
   Clock,
   PackageCheck,
   RotateCcw,
+  Search,
   ShieldCheck,
   Wallet,
   X,
@@ -22,6 +23,7 @@ interface OpsDashboardProps {
 
 type QueueFilter =
   | 'pending_payment'
+  | 'pickup_today'
   | 'confirmed'
   | 'ongoing'
   | 'returned_pending_deposit'
@@ -29,9 +31,10 @@ type QueueFilter =
 
 const QUEUE_FILTERS: ReadonlyArray<{ key: QueueFilter; label: string }> = [
   { key: 'pending_payment', label: 'Pending Payment' },
+  { key: 'pickup_today', label: 'For Pickup Today' },
   { key: 'confirmed', label: 'Confirmed' },
   { key: 'ongoing', label: 'Ongoing' },
-  { key: 'returned_pending_deposit', label: 'Deposit Pending' },
+  { key: 'returned_pending_deposit', label: 'Pending Refund' },
   { key: 'all', label: 'All' },
 ];
 
@@ -48,16 +51,19 @@ export function OpsDashboard({
     getBookedUnits,
     getBookingsForDate,
     isMaintenance,
+    updateGearUnits,
     resetDemo,
   } = useRental();
 
   const [queueFilter, setQueueFilter] = useState<QueueFilter>('pending_payment');
+  const [queueSearch, setQueueSearch] = useState('');
   const [modalTarget, setModalTarget] = useState<{
     gearId: string;
     date: string;
   } | null>(null);
 
   const schedulePanelRef = useRef<HTMLDivElement | null>(null);
+  const queueRef = useRef<HTMLElement | null>(null);
 
   const kpis = useMemo(() => {
     let pendingPayments = 0;
@@ -77,14 +83,54 @@ export function OpsDashboard({
 
   const focusedGear = focusGearId ? getGear(focusGearId) : undefined;
 
-  const filteredQueue = useMemo(() => {
-    const list = bookings.filter((b) => {
+  const scopedBookings = useMemo(() => {
+    const query = queueSearch.trim().toLowerCase();
+    return bookings.filter((b) => {
       if (focusGearId && b.gearId !== focusGearId) return false;
+      if (!query) return true;
+      const gearName = getGear(b.gearId)?.name ?? '';
+      return (
+        b.id.toLowerCase().includes(query) ||
+        b.customerName.toLowerCase().includes(query) ||
+        b.socialHandle.toLowerCase().includes(query) ||
+        `@${b.socialHandle}`.toLowerCase().includes(query) ||
+        b.phone.toLowerCase().includes(query) ||
+        gearName.toLowerCase().includes(query)
+      );
+    });
+  }, [bookings, focusGearId, getGear, queueSearch]);
+
+  const queueCounts = useMemo<Record<QueueFilter, number>>(() => {
+    const counts: Record<QueueFilter, number> = {
+      pending_payment: 0,
+      pickup_today: 0,
+      confirmed: 0,
+      ongoing: 0,
+      returned_pending_deposit: 0,
+      all: scopedBookings.length,
+    };
+    for (const b of scopedBookings) {
+      if (b.status === 'pending_payment') counts.pending_payment += 1;
+      if (b.status === 'confirmed') {
+        counts.confirmed += 1;
+        if (b.startDate === today) counts.pickup_today += 1;
+      }
+      if (b.status === 'ongoing') counts.ongoing += 1;
+      if (b.status === 'returned_pending_deposit') counts.returned_pending_deposit += 1;
+    }
+    return counts;
+  }, [scopedBookings, today]);
+
+  const filteredQueue = useMemo(() => {
+    const list = scopedBookings.filter((b) => {
       if (queueFilter === 'all') return true;
+      if (queueFilter === 'pickup_today') {
+        return b.status === 'confirmed' && b.startDate === today;
+      }
       return b.status === queueFilter;
     });
     return [...list].sort((a, b) => a.startDate.localeCompare(b.startDate));
-  }, [bookings, focusGearId, queueFilter]);
+  }, [queueFilter, scopedBookings, today]);
 
   const openOpsPanelAndModal = (gearId: string, date: string) => {
     onFocusGearChange(gearId);
@@ -124,7 +170,7 @@ export function OpsDashboard({
       label: 'For Pickup Today',
       value: kpis.pickupToday,
       sub: formatDate(today),
-      filter: 'confirmed',
+      filter: 'pickup_today',
       icon: PackageCheck,
       accent: 'text-sky-800 bg-sky-500/12 border-sky-500/25',
     },
@@ -172,11 +218,26 @@ export function OpsDashboard({
             <button
               key={kpi.label}
               type="button"
-              onClick={() => setQueueFilter(kpi.filter)}
+              aria-pressed={activeFilter}
+              onClick={() => {
+                onFocusGearChange(null);
+                setQueueFilter(kpi.filter);
+                // Defer one paint: clearing the kit filter collapses the schedule
+                // panel, which shifts the queue upward. Scrolling in the same tick
+                // measures the pre-collapse layout and lands past the queue.
+                window.requestAnimationFrame(() => {
+                  window.requestAnimationFrame(() => {
+                    queueRef.current?.scrollIntoView({
+                      behavior: 'smooth',
+                      block: 'start',
+                    });
+                  });
+                });
+              }}
               className={cn(
                 'flex cursor-pointer flex-col justify-between gap-3 rounded-2xl border bg-white/85 p-4 text-left transition-colors hover:border-shuu-900/40',
                 activeFilter
-                  ? 'border-shuu-900 ring-1 ring-shuu-900/30'
+                  ? 'border-shuu-900 ring-1 ring-shuu-900/40'
                   : 'border-shuu-900/12',
               )}
             >
@@ -351,14 +412,52 @@ export function OpsDashboard({
                   {focusedGear.name}
                 </h3>
               </div>
-              <button
-                type="button"
-                onClick={() => onFocusGearChange(null)}
-                className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl border border-shuu-900/15 bg-bone px-3 py-2 text-xs font-semibold text-shuu-950 hover:bg-shuu-50"
-              >
-                <X className="h-3.5 w-3.5" />
-                <span>Close schedule</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center gap-1.5 rounded-xl border border-shuu-900/15 bg-bone px-2.5 py-1">
+                  <span className="text-[11px] font-semibold text-ink/75 tabular-nums">
+                    {focusedGear.totalUnits}{' '}
+                    {focusedGear.totalUnits === 1 ? 'unit' : 'units'}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={focusedGear.totalUnits <= 1}
+                    aria-disabled={focusedGear.totalUnits <= 1}
+                    aria-label="Decrease fleet units"
+                    onClick={() => updateGearUnits(focusedGear.id, -1)}
+                    className={cn(
+                      'inline-flex h-7 w-7 min-h-[28px] min-w-[28px] items-center justify-center rounded-lg border border-shuu-900/20 bg-white text-xs font-bold text-shuu-950 transition-colors',
+                      focusedGear.totalUnits <= 1
+                        ? 'cursor-not-allowed opacity-40'
+                        : 'cursor-pointer hover:bg-shuu-50',
+                    )}
+                  >
+                    -
+                  </button>
+                  <button
+                    type="button"
+                    disabled={focusedGear.totalUnits >= 20}
+                    aria-disabled={focusedGear.totalUnits >= 20}
+                    aria-label="Increase fleet units"
+                    onClick={() => updateGearUnits(focusedGear.id, 1)}
+                    className={cn(
+                      'inline-flex h-7 w-7 min-h-[28px] min-w-[28px] items-center justify-center rounded-lg border border-shuu-900/20 bg-white text-xs font-bold text-shuu-950 transition-colors',
+                      focusedGear.totalUnits >= 20
+                        ? 'cursor-not-allowed opacity-40'
+                        : 'cursor-pointer hover:bg-shuu-50',
+                    )}
+                  >
+                    +
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onFocusGearChange(null)}
+                  className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl border border-shuu-900/15 bg-bone px-3 py-2 text-xs font-semibold text-shuu-950 hover:bg-shuu-50"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  <span>Close schedule</span>
+                </button>
+              </div>
             </div>
 
             <ScheduleGrid
@@ -366,6 +465,7 @@ export function OpsDashboard({
               mode="ops"
               days={30}
               selectedDate={modalTarget?.date}
+              onAdjustUnits={(delta) => updateGearUnits(focusedGear.id, delta)}
               onSelectDate={(date) =>
                 setModalTarget({ gearId: focusedGear.id, date })
               }
@@ -377,8 +477,8 @@ export function OpsDashboard({
       </section>
 
       {/* Action Queue */}
-      <section className="space-y-4">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <section ref={queueRef} className="space-y-4">
+        <div className="space-y-3">
           <div>
             <h2 className="text-sm font-bold uppercase tracking-[0.18em] text-shuu-950">
               Action Queue{' '}
@@ -390,6 +490,33 @@ export function OpsDashboard({
             </p>
           </div>
 
+          <div className="relative">
+            <Search
+              aria-hidden="true"
+              className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-ink/45"
+            />
+            <input
+              type="search"
+              value={queueSearch}
+              onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                setQueueSearch(e.target.value)
+              }
+              placeholder="Search by SHU-ID, renter name, @handle, or kit..."
+              aria-label="Search action queue"
+              className="min-h-[40px] w-full rounded-xl border border-shuu-900/15 bg-white/85 py-2 pr-10 pl-10 text-xs text-ink placeholder:text-ink/45 focus:border-shuu-900 focus:outline-none [&::-webkit-search-cancel-button]:hidden"
+            />
+            {queueSearch.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setQueueSearch('')}
+                aria-label="Clear search"
+                className="absolute top-1/2 right-2 inline-flex h-7 w-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-lg text-ink/55 transition-colors hover:bg-shuu-50 hover:text-shuu-950"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+
           <div className="no-scrollbar flex gap-1.5 overflow-x-auto pb-1">
             {QUEUE_FILTERS.map((f) => {
               const active = queueFilter === f.key;
@@ -399,13 +526,13 @@ export function OpsDashboard({
                   type="button"
                   onClick={() => setQueueFilter(f.key)}
                   className={cn(
-                    'min-h-[38px] shrink-0 cursor-pointer rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors',
+                    'min-h-[38px] shrink-0 cursor-pointer rounded-full border px-3.5 py-1.5 text-xs font-semibold tabular-nums transition-colors',
                     active
                       ? 'border-shuu-900 bg-shuu-900 text-bone'
                       : 'border-shuu-900/15 bg-white/80 text-ink/80 hover:border-shuu-900/35',
                   )}
                 >
-                  {f.label}
+                  {f.label} ({queueCounts[f.key]})
                 </button>
               );
             })}
@@ -465,6 +592,13 @@ export function OpsDashboard({
                         {php(booking.totalPhp)}
                       </span>
                     </p>
+                    <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-ink/55 tabular-nums">
+                      <span>Rental {php(booking.rentalSubtotalPhp)}</span>
+                      {booking.rushFeePhp > 0 && (
+                        <span>· Rush {php(booking.rushFeePhp)}</span>
+                      )}
+                      <span>· Deposit {php(booking.depositPhp)} (refundable)</span>
+                    </p>
                   </div>
 
                   <button
@@ -486,7 +620,7 @@ export function OpsDashboard({
       {/* Secondary Reset Demo Data */}
       <div className="flex items-center justify-between border-t border-shuu-900/12 pt-6">
         <p className="text-xs text-ink/60">
-          All changes persist locally in <code className="font-mono">shuu_demo_v1</code>.
+          All changes persist locally in <code className="font-mono">shuu_demo_v3</code>.
         </p>
         <button
           type="button"

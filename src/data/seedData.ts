@@ -331,7 +331,6 @@ interface ExtraBooking {
   endOffset: number;
   deliveryMethod: 'pickup' | 'delivery';
   status: BookingStatus;
-  paymentProofName?: string;
 }
 
 /**
@@ -347,7 +346,6 @@ const EXTRA_BOOKINGS: ExtraBooking[] = [
     endOffset: -1,
     deliveryMethod: 'pickup',
     status: 'completed',
-    paymentProofName: 'gcash-shu-201a.jpg',
   },
   {
     gearId: 'canon-sx740-hs',
@@ -356,7 +354,6 @@ const EXTRA_BOOKINGS: ExtraBooking[] = [
     endOffset: -1,
     deliveryMethod: 'delivery',
     status: 'returned_pending_deposit',
-    paymentProofName: 'gcash-shu-202b.png',
   },
   {
     gearId: 'dji-osmo-action-5-pro',
@@ -365,7 +362,6 @@ const EXTRA_BOOKINGS: ExtraBooking[] = [
     endOffset: 2,
     deliveryMethod: 'pickup',
     status: 'ongoing',
-    paymentProofName: 'gcash-shu-203c.jpg',
   },
   {
     gearId: 'insta360-ace-pro-2',
@@ -374,7 +370,6 @@ const EXTRA_BOOKINGS: ExtraBooking[] = [
     endOffset: 1,
     deliveryMethod: 'delivery',
     status: 'ongoing',
-    paymentProofName: 'gcash-shu-204d.jpg',
   },
   {
     gearId: 'dji-osmo-pocket-3',
@@ -383,7 +378,6 @@ const EXTRA_BOOKINGS: ExtraBooking[] = [
     endOffset: 1,
     deliveryMethod: 'pickup',
     status: 'confirmed',
-    paymentProofName: 'gcash-shu-205e.jpg',
   },
   {
     gearId: 'kodak-pixpro-fz55',
@@ -392,7 +386,6 @@ const EXTRA_BOOKINGS: ExtraBooking[] = [
     endOffset: 2,
     deliveryMethod: 'pickup',
     status: 'confirmed',
-    paymentProofName: 'gcash-shu-206f.png',
   },
   {
     gearId: 'insta360-go-ultra',
@@ -417,7 +410,6 @@ const EXTRA_BOOKINGS: ExtraBooking[] = [
     endOffset: 21,
     deliveryMethod: 'delivery',
     status: 'confirmed',
-    paymentProofName: 'gcash-shu-209i.png',
   },
 ];
 
@@ -481,7 +473,7 @@ export function createSeedBookings(): Booking[] {
         endOffset: extra.endOffset,
         deliveryMethod: extra.deliveryMethod,
         status: extra.status,
-        paymentProofName: extra.paymentProofName,
+        paymentProofName: `gcash-${id.toLowerCase()}.jpg`,
         idProofName: `id-${id.toLowerCase()}.jpg`,
       }),
     );

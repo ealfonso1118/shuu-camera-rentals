@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { motion } from 'framer-motion';
+import { AnimatePresence, motion } from 'framer-motion';
 import {
   AtSign,
   Ban,
   Check,
+  ChevronDown,
+  Copy,
   ExternalLink,
   Phone,
+  ShieldCheck,
   Store,
   Truck,
   Wrench,
@@ -14,12 +17,102 @@ import {
 import { STATUS_LABELS, STATUS_STYLES, useRental } from '../context/RentalContext';
 import { cn, formatDate, php } from '../lib/format';
 import { useScrollLock } from '../lib/scrollLock';
-import type { BookingStatus } from '../types/rental';
+import type { Booking, BookingStatus } from '../types/rental';
 
 interface OpsActionModalProps {
   gearId: string;
   date: string;
   onClose: () => void;
+}
+
+const COPY_BUTTON_LABELS: Record<BookingStatus, string> = {
+  pending_payment: 'Copy Payment Follow-up',
+  confirmed: 'Copy Confirmation Msg',
+  ongoing: 'Copy Return Reminder',
+  returned_pending_deposit: 'Copy Deposit Refund Msg',
+  completed: 'Copy Thank-You Msg',
+  cancelled: 'Copy Cancellation Msg',
+};
+
+function formatMockGcashRef(bookingId: string): string {
+  let h1 = 2166136261;
+  let h2 = 374761393;
+  for (let i = 0; i < bookingId.length; i += 1) {
+    const code = bookingId.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 16777619) >>> 0;
+    h2 = Math.imul(h2 ^ (code + i), 668265263) >>> 0;
+  }
+  const partA = String(h1 % 10000).padStart(4, '0');
+  const partB = String(Math.floor(h1 / 10000) % 10000).padStart(4, '0');
+  const partC = String(h2 % 100000).padStart(5, '0');
+  return `${partA} ${partB} ${partC}`;
+}
+
+function formatProofTimestamp(createdAt: string): string {
+  const parsed = new Date(createdAt);
+  if (Number.isNaN(parsed.getTime())) {
+    return createdAt;
+  }
+  return new Intl.DateTimeFormat('en-PH', {
+    timeZone: 'Asia/Manila',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  }).format(parsed);
+}
+
+function buildMessengerUpdate(booking: Booking, gearName: string): string {
+  const firstName = booking.customerName.trim().split(/\s+/)[0] || booking.customerName;
+  const startDate = formatDate(booking.startDate);
+  const endDate = formatDate(booking.endDate);
+  const totalPhp = php(booking.totalPhp);
+  const depositPhp = php(booking.depositPhp);
+  const method = booking.deliveryMethod === 'pickup' ? 'pickup' : 'delivery';
+
+  switch (booking.status) {
+    case 'pending_payment':
+      return `Hi ${firstName}! We received your SHUU booking #${booking.id} for ${gearName} (${startDate} to ${endDate}). Total is ${totalPhp} (incl. ${depositPhp} refundable deposit). Send your GCash proof here so we can lock in your dates!`;
+    case 'confirmed':
+      return `Hi ${firstName}! Your SHUU booking #${booking.id} for ${gearName} (${startDate} to ${endDate}) is CONFIRMED. See you on ${startDate} for ${method}!`;
+    case 'ongoing':
+      return `Hi ${firstName}! Quick reminder that your ${gearName} (Booking #${booking.id}) is due back on ${endDate}. Let us know once it's on the way so we can inspect and process your ${depositPhp} deposit refund!`;
+    case 'returned_pending_deposit':
+      return `Hi ${firstName}! Thanks for returning the ${gearName} (Booking #${booking.id}) in good shape. We're processing your ${depositPhp} security deposit refund to your GCash now!`;
+    case 'completed':
+      return `Hi ${firstName}! Your ${depositPhp} deposit for Booking #${booking.id} (${gearName}) has been refunded. Thanks for renting with SHUU Camera Rentals!`;
+    case 'cancelled':
+      return `Hi ${firstName}, confirming that SHUU Booking #${booking.id} (${gearName}, ${startDate} to ${endDate}) has been cancelled. Message us anytime if you want to rebook!`;
+  }
+}
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback to textarea execCommand below
+  }
+
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    textarea.style.pointerEvents = 'none';
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
 }
 
 export function OpsActionModal({ gearId, date, onClose }: OpsActionModalProps) {
@@ -39,6 +132,8 @@ export function OpsActionModal({ gearId, date, onClose }: OpsActionModalProps) {
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const [reasonInput, setReasonInput] = useState('Scheduled maintenance');
   const [flashMessage, setFlashMessage] = useState<string | null>(null);
+  const [openProofs, setOpenProofs] = useState<Record<string, boolean>>({});
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   useScrollLock();
 
@@ -65,6 +160,12 @@ export function OpsActionModal({ gearId, date, onClose }: OpsActionModalProps) {
     const timer = window.setTimeout(() => setFlashMessage(null), 1500);
     return () => window.clearTimeout(timer);
   }, [flashMessage]);
+
+  useEffect(() => {
+    if (!copiedKey) return;
+    const timer = window.setTimeout(() => setCopiedKey(null), 2000);
+    return () => window.clearTimeout(timer);
+  }, [copiedKey]);
 
   const dayBookings = useMemo(
     () =>
@@ -97,6 +198,18 @@ export function OpsActionModal({ gearId, date, onClose }: OpsActionModalProps) {
   const handleTransition = (bookingId: string, nextStatus: BookingStatus) => {
     updateBookingStatus(bookingId, nextStatus);
     setFlashMessage(`✓ ${bookingId} → ${STATUS_LABELS[nextStatus]}`);
+  };
+
+  const toggleProof = (key: string) => {
+    setOpenProofs((prev) => ({
+      ...prev,
+      [key]: !prev[key],
+    }));
+  };
+
+  const handleCopyMessage = async (booking: Booking) => {
+    const ok = await copyTextToClipboard(buildMessengerUpdate(booking, gear.name));
+    setCopiedKey(ok ? booking.id : `${booking.id}:failed`);
   };
 
   return (
@@ -182,6 +295,14 @@ export function OpsActionModal({ gearId, date, onClose }: OpsActionModalProps) {
                 const isOverdue =
                   booking.status === 'ongoing' && booking.endDate < today;
                 const statusStyle = STATUS_STYLES[booking.status];
+                const gcashKey = `${booking.id}:gcash`;
+                const idKey = `${booking.id}:id`;
+                const gcashOpen = Boolean(openProofs[gcashKey]);
+                const idOpen = Boolean(openProofs[idKey]);
+                const gcashPanelId = `gcash-proof-${booking.id}`;
+                const idPanelId = `id-proof-${booking.id}`;
+                const isCopied = copiedKey === booking.id;
+                const isCopyFailed = copiedKey === `${booking.id}:failed`;
 
                 return (
                   <div
@@ -246,8 +367,21 @@ export function OpsActionModal({ gearId, date, onClose }: OpsActionModalProps) {
                         <p className="mt-1 text-sm font-extrabold text-shuu-950 tabular-nums">
                           {php(booking.totalPhp)}
                         </p>
+                        <p className="mt-0.5 text-[11px] text-ink/55 tabular-nums">
+                          Rental {php(booking.rentalSubtotalPhp)}
+                          {booking.rushFeePhp > 0
+                            ? ` · Rush ${php(booking.rushFeePhp)}`
+                            : ''}
+                          {` · Deposit ${php(booking.depositPhp)} (refundable)`}
+                        </p>
                       </div>
                     </div>
+
+                    {booking.status === 'returned_pending_deposit' && (
+                      <div className="inline-flex items-center rounded-xl border border-violet-500/30 bg-violet-500/12 px-2.5 py-1 text-xs font-semibold text-violet-950 tabular-nums">
+                        Refundable deposit due back: {php(booking.depositPhp)}
+                      </div>
+                    )}
 
                     <div className="flex flex-wrap items-center gap-2 border-t border-shuu-900/8 pt-2.5 text-xs text-ink/75">
                       <span>
@@ -265,16 +399,167 @@ export function OpsActionModal({ gearId, date, onClose }: OpsActionModalProps) {
                       </span>
                       <span>·</span>
                       {booking.paymentProofName ? (
-                        <span className="inline-flex items-center gap-1 rounded-full border border-emerald-600/25 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-900">
+                        <button
+                          type="button"
+                          aria-expanded={gcashOpen}
+                          aria-controls={gcashPanelId}
+                          onClick={() => toggleProof(gcashKey)}
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-emerald-600/25 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-900 transition-colors hover:bg-emerald-500/18"
+                        >
                           <Check className="h-3 w-3" />
-                          GCash receipt ✓
-                        </span>
+                          <span>GCash receipt ✓</span>
+                          <ChevronDown
+                            className={cn(
+                              'h-3 w-3 transition-transform',
+                              gcashOpen && 'rotate-180',
+                            )}
+                          />
+                        </button>
                       ) : (
                         <span className="rounded-full border border-zinc-300 bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-500">
                           No proof uploaded
                         </span>
                       )}
+                      {booking.idProofName ? (
+                        <button
+                          type="button"
+                          aria-expanded={idOpen}
+                          aria-controls={idPanelId}
+                          onClick={() => toggleProof(idKey)}
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-emerald-600/25 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-900 transition-colors hover:bg-emerald-500/18"
+                        >
+                          <Check className="h-3 w-3" />
+                          <span>Valid ID ✓</span>
+                          <ChevronDown
+                            className={cn(
+                              'h-3 w-3 transition-transform',
+                              idOpen && 'rotate-180',
+                            )}
+                          />
+                        </button>
+                      ) : (
+                        <span className="rounded-full border border-zinc-300 bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-500">
+                          No ID on file
+                        </span>
+                      )}
                     </div>
+
+                    <AnimatePresence initial={false}>
+                      {gcashOpen && booking.paymentProofName && (
+                        <motion.div
+                          id={gcashPanelId}
+                          key={gcashPanelId}
+                          initial={{ opacity: 0, height: 0 }}
+                          animate={{ opacity: 1, height: 'auto' }}
+                          exit={{ opacity: 0, height: 0 }}
+                          transition={{ duration: 0.18 }}
+                          className="overflow-hidden"
+                        >
+                          <div className="overflow-hidden rounded-xl border border-shuu-900/15 bg-white text-xs text-ink shadow-xs">
+                            <div
+                              style={{ backgroundColor: '#007DFE' }}
+                              className="flex items-center justify-between px-3.5 py-2 text-white"
+                            >
+                              <span className="font-bold tracking-tight">
+                                GCash Receipt
+                              </span>
+                              <span className="rounded-full bg-white/20 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider">
+                                Demo
+                              </span>
+                            </div>
+                            <div className="space-y-1.5 px-3.5 py-3">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-ink/55">Recipient</span>
+                                <span className="font-semibold text-ink">
+                                  SHUU Camera Rentals
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-ink/55">Amount Paid</span>
+                                <span className="font-bold text-shuu-950 tabular-nums">
+                                  {php(booking.totalPhp)}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-ink/55">Sender</span>
+                                <span className="text-right font-medium text-ink">
+                                  {booking.customerName} ({booking.phone})
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-ink/55">Ref No.</span>
+                                <span className="font-mono font-semibold text-ink tabular-nums">
+                                  {formatMockGcashRef(booking.id)}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-ink/55">Timestamp</span>
+                                <span className="text-ink/80 tabular-nums">
+                                  {formatProofTimestamp(booking.createdAt)}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-ink/55">File</span>
+                                <span className="truncate font-mono text-[11px] text-ink/75">
+                                  {booking.paymentProofName || 'gcash_receipt.jpg'}
+                                </span>
+                              </div>
+                            </div>
+                            <div className="border-t border-shuu-900/10 bg-bone/50 px-3.5 py-1.5 text-[11px] text-ink/50">
+                              Mock preview — demo data only
+                            </div>
+                          </div>
+                        </motion.div>
+                      )}
+
+                      {idOpen && booking.idProofName && (
+                        <motion.div
+                          id={idPanelId}
+                          key={idPanelId}
+                          initial={{ opacity: 0, height: 0 }}
+                          animate={{ opacity: 1, height: 'auto' }}
+                          exit={{ opacity: 0, height: 0 }}
+                          transition={{ duration: 0.18 }}
+                          className="overflow-hidden"
+                        >
+                          <div className="overflow-hidden rounded-xl border border-shuu-900/15 bg-white text-xs text-ink shadow-xs">
+                            <div className="flex items-center justify-between gap-2 border-b border-shuu-900/10 bg-shuu-50/70 px-3.5 py-2">
+                              <div className="flex items-center gap-1.5 font-bold text-shuu-950">
+                                <ShieldCheck className="h-3.5 w-3.5 text-emerald-700" />
+                                <span>PH Government ID</span>
+                              </div>
+                              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-600/25 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-900">
+                                <Check className="h-2.5 w-2.5" />
+                                Verified
+                              </span>
+                            </div>
+                            <div className="space-y-1.5 px-3.5 py-3">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-ink/55">Renter</span>
+                                <span className="font-semibold text-ink">
+                                  {booking.customerName}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-ink/55">Handle</span>
+                                <span className="font-medium text-ink/85">
+                                  @{booking.socialHandle}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-ink/55">File</span>
+                                <span className="truncate font-mono text-[11px] text-ink/75">
+                                  {booking.idProofName || 'valid_id_verified.jpg'}
+                                </span>
+                              </div>
+                            </div>
+                            <div className="border-t border-shuu-900/10 bg-bone/50 px-3.5 py-1.5 text-[11px] text-ink/50">
+                              Demo Preview — Uploaded at Checkout
+                            </div>
+                          </div>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
 
                     {/* Action buttons */}
                     <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -346,6 +631,25 @@ export function OpsActionModal({ gearId, date, onClose }: OpsActionModalProps) {
                           Archived
                         </span>
                       )}
+
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyMessage(booking)}
+                        className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-xl border border-shuu-900/20 bg-white/80 px-3 py-1.5 text-xs font-semibold text-shuu-950 transition-colors hover:bg-shuu-50"
+                      >
+                        {isCopied ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-700" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5 text-shuu-900" />
+                        )}
+                        <span>
+                          {isCopied
+                            ? 'Copied ✓'
+                            : isCopyFailed
+                              ? 'Copy failed'
+                              : COPY_BUTTON_LABELS[booking.status]}
+                        </span>
+                      </button>
                     </div>
                   </div>
                 );

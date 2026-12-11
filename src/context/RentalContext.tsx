@@ -18,6 +18,16 @@ import type {
 } from '../types/rental';
 
 const STORAGE_KEY = 'shuu_demo_v3';
+const MIN_UNITS = 1;
+const MAX_UNITS = 20;
+
+const SEED_GEAR_BY_ID = new Map<string, GearItem>(
+  SEED_GEAR.map((item) => [item.id, item]),
+);
+
+type PersistedDemoState = DemoState & {
+  gearUnitOverrides: Record<string, number>;
+};
 
 const CONSUMING_STATUSES: ReadonlySet<BookingStatus> = new Set([
   'pending_payment',
@@ -86,6 +96,7 @@ export type DayState = 'available' | 'low' | 'full' | 'maintenance';
 
 export interface RentalContextValue {
   gear: GearItem[];
+  gearUnitOverrides: Record<string, number>;
   bookings: Booking[];
   maintenance: MaintenanceBlock[];
   today: string;
@@ -102,6 +113,7 @@ export interface RentalContextValue {
   ) => { ok: boolean; conflictDate?: string };
   createBooking: (input: NewBookingInput) => Booking;
   updateBookingStatus: (bookingId: string, status: BookingStatus) => void;
+  updateGearUnits: (gearId: string, delta: number) => void;
   toggleMaintenance: (gearId: string, date: string, reason?: string) => void;
   resetDemo: () => void;
   lastCreatedId: string | null;
@@ -109,24 +121,57 @@ export interface RentalContextValue {
 
 const RentalContext = createContext<RentalContextValue | null>(null);
 
+function sanitizeGearUnitOverrides(value: unknown): Record<string, number> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return {};
+  }
+  const overrides: Record<string, number> = {};
+  for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (!SEED_GEAR_BY_ID.has(key)) continue;
+    if (
+      typeof raw !== 'number' ||
+      !Number.isFinite(raw) ||
+      !Number.isInteger(raw) ||
+      raw < MIN_UNITS ||
+      raw > MAX_UNITS
+    ) {
+      continue;
+    }
+    overrides[key] = raw;
+  }
+  return overrides;
+}
+
+function createSeedPersistedState(): PersistedDemoState {
+  return {
+    ...seedDemoState(),
+    gearUnitOverrides: {},
+  };
+}
+
 function isValidDemoState(value: unknown): value is DemoState {
   if (typeof value !== 'object' || value === null) return false;
   const candidate = value as Record<string, unknown>;
   return Array.isArray(candidate.bookings) && Array.isArray(candidate.maintenance);
 }
 
-function readDemoState(): DemoState {
+function readDemoState(): PersistedDemoState {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return seedDemoState();
+    if (!raw) return createSeedPersistedState();
     const parsed: unknown = JSON.parse(raw);
     if (isValidDemoState(parsed)) {
-      return parsed;
+      const candidate = parsed as Record<string, unknown>;
+      return {
+        bookings: parsed.bookings,
+        maintenance: parsed.maintenance,
+        gearUnitOverrides: sanitizeGearUnitOverrides(candidate.gearUnitOverrides),
+      };
     }
   } catch {
     // Fallback cleanly to fresh seed data on corrupted localStorage
   }
-  return seedDemoState();
+  return createSeedPersistedState();
 }
 
 function generateBookingId(existing: Booking[]): string {
@@ -144,7 +189,7 @@ function generateBookingId(existing: Booking[]): string {
 
 export function RentalProvider({ children }: { children: ReactNode }) {
   const [today] = useState<string>(() => TODAY());
-  const [state, setState] = useState<DemoState>(() => readDemoState());
+  const [state, setState] = useState<PersistedDemoState>(() => readDemoState());
   const [lastCreatedId, setLastCreatedId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -165,9 +210,20 @@ export function RentalProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener('storage', handleStorage);
   }, []);
 
+  const gear = useMemo<GearItem[]>(
+    () =>
+      SEED_GEAR.map((item) => {
+        const override = state.gearUnitOverrides[item.id];
+        return override === undefined
+          ? item
+          : { ...item, totalUnits: override };
+      }),
+    [state.gearUnitOverrides],
+  );
+
   const gearMap = useMemo(
-    () => new Map<string, GearItem>(SEED_GEAR.map((item) => [item.id, item])),
-    [],
+    () => new Map<string, GearItem>(gear.map((item) => [item.id, item])),
+    [gear],
   );
 
   const getGear = useCallback(
@@ -307,6 +363,27 @@ export function RentalProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  const updateGearUnits = useCallback((gearId: string, delta: number) => {
+    const seedItem = SEED_GEAR_BY_ID.get(gearId);
+    if (!seedItem || !Number.isFinite(delta) || delta === 0) return;
+
+    setState((prev) => {
+      const current = prev.gearUnitOverrides[gearId] ?? seedItem.totalUnits;
+      const next = Math.min(
+        MAX_UNITS,
+        Math.max(MIN_UNITS, Math.round(current + delta)),
+      );
+      if (next === current) return prev;
+      return {
+        ...prev,
+        gearUnitOverrides: {
+          ...prev.gearUnitOverrides,
+          [gearId]: next,
+        },
+      };
+    });
+  }, []);
+
   const toggleMaintenance = useCallback(
     (gearId: string, date: string, reason = 'Scheduled maintenance') => {
       setState((prev) => {
@@ -342,13 +419,14 @@ export function RentalProvider({ children }: { children: ReactNode }) {
     } catch {
       // Ignore storage removal errors
     }
-    setState(seedDemoState());
+    setState(createSeedPersistedState());
     setLastCreatedId(null);
   }, []);
 
   const value = useMemo<RentalContextValue>(
     () => ({
-      gear: SEED_GEAR,
+      gear,
+      gearUnitOverrides: state.gearUnitOverrides,
       bookings: state.bookings,
       maintenance: state.maintenance,
       today,
@@ -361,11 +439,14 @@ export function RentalProvider({ children }: { children: ReactNode }) {
       checkRange,
       createBooking,
       updateBookingStatus,
+      updateGearUnits,
       toggleMaintenance,
       resetDemo,
       lastCreatedId,
     }),
     [
+      gear,
+      state.gearUnitOverrides,
       state.bookings,
       state.maintenance,
       today,
@@ -378,6 +459,7 @@ export function RentalProvider({ children }: { children: ReactNode }) {
       checkRange,
       createBooking,
       updateBookingStatus,
+      updateGearUnits,
       toggleMaintenance,
       resetDemo,
       lastCreatedId,

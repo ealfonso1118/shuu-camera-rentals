@@ -15,6 +15,7 @@ interface ScheduleGridProps {
   days?: number;
   onSelectDate: (date: string) => void;
   selectedDate?: string;
+  onAdjustUnits?: (delta: number) => void;
 }
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
@@ -32,6 +33,7 @@ export function ScheduleGrid({
   days = 30,
   onSelectDate,
   selectedDate,
+  onAdjustUnits,
 }: ScheduleGridProps) {
   const {
     today,
@@ -71,15 +73,51 @@ export function ScheduleGrid({
 
   return (
     <div className="space-y-5" role="grid" aria-label={`${gear.name} availability`}>
-      {monthGroups.map((group) => (
+      {monthGroups.map((group, groupIndex) => (
         <div key={group.monthKey} className="space-y-2">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <h3 className="text-xs font-semibold uppercase tracking-[0.2em] text-shuu-900">
               {group.label}
             </h3>
-            <span className="text-[11px] text-ink/55">
-              {gear.totalUnits} {gear.totalUnits === 1 ? 'unit' : 'units'} in fleet
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] text-ink/55 tabular-nums">
+                {gear.totalUnits} {gear.totalUnits === 1 ? 'unit' : 'units'} in fleet
+              </span>
+              {groupIndex === 0 && mode === 'ops' && onAdjustUnits && (
+                <div className="inline-flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={gear.totalUnits <= 1}
+                    aria-disabled={gear.totalUnits <= 1}
+                    aria-label="Decrease fleet units"
+                    onClick={() => onAdjustUnits(-1)}
+                    className={cn(
+                      'inline-flex h-7 w-7 min-h-[28px] min-w-[28px] items-center justify-center rounded-lg border border-shuu-900/20 bg-white text-xs font-bold text-shuu-950 transition-colors',
+                      gear.totalUnits <= 1
+                        ? 'cursor-not-allowed opacity-40'
+                        : 'cursor-pointer hover:bg-shuu-50',
+                    )}
+                  >
+                    -
+                  </button>
+                  <button
+                    type="button"
+                    disabled={gear.totalUnits >= 20}
+                    aria-disabled={gear.totalUnits >= 20}
+                    aria-label="Increase fleet units"
+                    onClick={() => onAdjustUnits(1)}
+                    className={cn(
+                      'inline-flex h-7 w-7 min-h-[28px] min-w-[28px] items-center justify-center rounded-lg border border-shuu-900/20 bg-white text-xs font-bold text-shuu-950 transition-colors',
+                      gear.totalUnits >= 20
+                        ? 'cursor-not-allowed opacity-40'
+                        : 'cursor-pointer hover:bg-shuu-50',
+                    )}
+                  >
+                    +
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="grid grid-cols-7 gap-1 sm:gap-1.5 text-center">
@@ -172,6 +210,7 @@ export function ScheduleGrid({
 
               // Ops mode
               const booked = getBookedUnits(gearId, date);
+              const available = Math.max(0, gear.totalUnits - booked);
               const maintenanceOnDate = isMaintenance(gearId, date);
               const dayBookings = getBookingsForDate(gearId, date);
 
@@ -195,7 +234,7 @@ export function ScheduleGrid({
 
               const opsStyle = maintenanceOnDate
                 ? 'border-zinc-400/40 bg-zinc-200/75 text-zinc-700'
-                : booked >= gear.totalUnits
+                : available === 0
                   ? 'border-rose-500/30 bg-rose-500/10 text-rose-950'
                   : booked > 0
                     ? 'border-shuu-900/20 bg-shuu-50/80 text-shuu-950'
