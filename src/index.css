@@ -1,0 +1,44 @@
+@import "tailwindcss";
+
+@theme {
+  --color-shuu-950: #06281A;
+  --color-shuu-900: #0F5132;
+  --color-shuu-600: #198754;
+  --color-shuu-400: #2FB877;
+  --color-shuu-50: #EAF6EF;
+  --color-bone: #F7F5EF;
+  --color-ink: #0B0F0C;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--color-bone);
+    color: var(--color-ink);
+    scroll-behavior: smooth;
+    scrollbar-gutter: stable;
+  }
+
+  /* Refcounted dialog scroll lock (see src/lib/scrollLock.ts). Lives on <html>
+     so a stale inline style on <body> can never strand the page. */
+  html.shuu-scroll-locked,
+  html.shuu-scroll-locked body {
+    overflow: hidden;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+  }
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
