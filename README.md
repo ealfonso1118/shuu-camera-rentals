@@ -74,3 +74,20 @@ public/gear/*.webp             studio product shots, 1400px wide (~40–200KB ea
 
 Product photos are shipped locally in `public/gear/`, so the demo needs no network at runtime;
 `GearThumb` still degrades to a green silhouette card if a file is ever missing.
+
+## Deploy
+
+Hosted on Vercel, connected to this GitHub repo — **push to `main` = production deploy**.
+
+- Live: https://shuu-camera-rentals.vercel.app
+- Framework preset: Vite (build `npm run build`, output `dist`)
+- `vercel.json` rewrites every path to `/index.html` so client-side routes (e.g. `/ops`) resolve on
+  a fresh build. Without it, deep links 404.
+- Every push also produces a preview deployment; the production alias only re-points once a build
+  reports **Ready**, so a failed build leaves the previous production deploy serving.
+
+```bash
+gh repo view --web          # repository
+vercel ls                   # deployment history
+vercel inspect <url> --logs # build logs for one deployment
+```
